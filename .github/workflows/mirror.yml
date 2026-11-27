@@ -1,0 +1,53 @@
+name: mirror
+
+# Latecup's pages are written and built in JuicyPasta/juicypasta.github.io
+# (latecup/). This copies them to the root of https://latecup.app/ with the
+# address in their canonical links changed, and nothing else.
+#
+# Twice a day, twenty minutes after the pages are rebuilt there (10:05 and
+# 16:05 UTC), on a push here, or by hand. If the source is not there or the
+# tests fail, nothing is published and the site stays as it was.
+on:
+  schedule:
+    - cron: "25 10,16 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: JuicyPasta/juicypasta.github.io
+          path: source
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Tests
+        run: |
+          pip install --quiet pytest
+          python -m pytest -q test_mirror.py
+      - name: Copy the pages
+        run: python mirror.py source site
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
