@@ -54,3 +54,72 @@ def test_nothing_is_written_when_the_pages_are_not_there(tmp_path):
     else:
         raise AssertionError("it wrote a site from nothing")
     assert not (tmp_path / "out").exists()
+
+
+SOURCE_OLD = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+    "  <url><loc>https://juicypasta.github.io/</loc><lastmod>2026-11-27</lastmod></url>\n"
+    "  <url><loc>https://jetcalm.app/</loc><lastmod>2026-11-30</lastmod></url>\n"
+    "  <url><loc>https://juicypasta.github.io/latecup/</loc><lastmod>2026-11-24</lastmod></url>\n"
+    "  <url><loc>https://juicypasta.github.io/latecup/privacy.html</loc><lastmod>2026-11-25</lastmod></url>\n"
+    "  <url><loc>https://juicypasta.github.io/latecup/nyc/chelsea/</loc><lastmod>2026-11-30</lastmod></url>\n"
+    "  <url><loc>https://juicypasta.github.io/latecup-data/v1/manifest.json</loc></url>\n"
+    "</urlset>\n")
+SOURCE_NEW = SOURCE_OLD.replace("https://juicypasta.github.io/latecup/", "https://latecup.app/")
+
+
+def test_the_sitemap_takes_a_latecup_entry_at_either_address():
+    old, n_old = mirror.sitemap(SOURCE_OLD)
+    new, n_new = mirror.sitemap(SOURCE_NEW)
+    assert (new, n_new) == (old, n_old) == (old, 3)
+    assert "<loc>https://latecup.app/privacy.html</loc><lastmod>2026-11-25</lastmod>" in new
+    assert "juicypasta" not in new and "jetcalm" not in new
+    # a page listed at both addresses (a source caught halfway) comes out once
+    both = SOURCE_OLD.replace("</urlset>", SOURCE_NEW.split("<urlset", 1)[1].split(">", 1)[1])
+    assert mirror.sitemap(both) == (old, 3)
+
+
+def test_the_sitemap_is_never_empty_when_the_source_has_latecup_entries():
+    for loc in ["https://juicypasta.github.io/latecup", "https://juicypasta.github.io/latecup/",
+                "https://juicypasta.github.io/latecup/nyc/", "https://latecup.app", "https://latecup.app/",
+                "https://latecup.app/chicago/"]:
+        xml, n = mirror.sitemap(f"<urlset>\n  <url><loc>{loc}</loc></url>\n</urlset>\n")
+        assert n == 1 and "<loc>https://latecup.app/" in xml, loc
+    for other in ["https://latecup.app.example.com/", "https://latecup.application/",
+                  "https://juicypasta.github.io/latecup-data/v1/", "https://example.com/latecup/"]:
+        assert mirror.sitemap(f"<urlset>\n  <url><loc>{other}</loc></url>\n</urlset>\n")[1] == 0, other
+
+
+def site(tmp_path, name, sitemap_xml, ownership=True):
+    src = tmp_path / name
+    (src / "latecup" / "nyc" / "chelsea").mkdir(parents=True)
+    (src / "latecup" / "index.html").write_text('<link rel="canonical" href="https://juicypasta.github.io/latecup/">')
+    (src / "latecup" / "nyc" / "chelsea" / "index.html").write_text(
+        '<link rel="canonical" href="https://juicypasta.github.io/latecup/nyc/chelsea/">')
+    (src / "sitemap.xml").write_text(sitemap_xml)
+    if ownership:
+        (src / mirror.OWNERSHIP).write_bytes(b"google-site-verification: google50d4be6eb4130c77.html")
+    return src
+
+
+def test_a_source_already_at_the_new_address_gives_the_same_site(tmp_path):
+    before, after = tmp_path / "before", tmp_path / "after"
+    assert mirror.mirror(site(tmp_path, "old", SOURCE_OLD), before)[2] == 3
+    new_src = site(tmp_path, "new", SOURCE_NEW)
+    for f in new_src.rglob("index.html"):
+        f.write_text(mirror.rewrite(f.read_text()))
+    assert mirror.mirror(new_src, after)[2] == 3
+    files = sorted(str(p.relative_to(before)) for p in before.rglob("*") if p.is_file())
+    assert files == sorted(str(p.relative_to(after)) for p in after.rglob("*") if p.is_file())
+    for f in files:
+        assert (before / f).read_bytes() == (after / f).read_bytes(), f
+
+
+def test_the_ownership_file_is_copied_as_it_is(tmp_path):
+    out = tmp_path / "out"
+    src = site(tmp_path, "src", SOURCE_OLD)
+    mirror.mirror(src, out)
+    assert (out / mirror.OWNERSHIP).read_bytes() == (src / mirror.OWNERSHIP).read_bytes()
+    out2 = tmp_path / "out2"
+    mirror.mirror(site(tmp_path, "bare", SOURCE_OLD, ownership=False), out2)
+    assert not (out2 / mirror.OWNERSHIP).exists()

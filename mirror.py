@@ -11,7 +11,10 @@ same files at the root of https://latecup.app/:
     (canonical links, og: tags, JSON-LD). The data feed's address
     (…/latecup-data/…) is another thing and is left alone;
   * sitemap.xml lists the Latecup pages of the source sitemap at the new
-    address, and robots.txt points to it.
+    address, and robots.txt points to it. A source entry may be at either
+    address (the source sitemap moved to the new one on 2026-11-30);
+  * the Google site-ownership file at the root of the source repo, if it is
+    there, is copied as it is to the root of the site.
 
 Nothing is fetched and nothing is decided here: what the source has is what
 the site gets.
@@ -25,6 +28,10 @@ OLD = "https://juicypasta.github.io/latecup"
 NEW = "https://latecup.app"
 # the pages' own address, with or without a path after it; never "latecup-data", the feed
 PAGES = re.compile(re.escape(OLD) + r"(?![-\w])(/?)")
+# the same pages at the new address (what the source sitemap lists since 2026-11-30)
+NEW_PAGES = re.compile(re.escape(NEW) + r"(?![-\w.])(/?)")
+# Search Console's proof that latecup.app is Jackson's: a public file, served unchanged
+OWNERSHIP = "google50d4be6eb4130c77.html"
 TEXT = {".html", ".xml", ".json", ".js", ".css", ".txt", ".webmanifest", ".svg"}
 
 
@@ -34,13 +41,23 @@ def rewrite(text):
 
 
 def sitemap(source_xml):
-    """The <url> entries of the source sitemap that are Latecup's, at the new address."""
+    """The <url> entries of the source sitemap that are Latecup's, at the new address.
+
+    An entry counts at the old address or at the new one, so the result is the same
+    before and after the source moves; a page listed at both comes out once."""
     urls = re.findall(r"<url>\s*<loc>(.*?)</loc>(?:\s*<lastmod>(.*?)</lastmod>)?\s*</url>", source_xml, flags=re.S)
-    rows = []
+    rows, seen = [], set()
     for loc, lastmod in urls:
-        if not PAGES.match(loc):
+        loc = loc.strip()
+        if PAGES.match(loc):
+            new = rewrite(loc)
+        elif NEW_PAGES.match(loc):
+            new = NEW_PAGES.sub(NEW + "/", loc, count=1)
+        else:
             continue
-        new = rewrite(loc)
+        if new in seen:
+            continue
+        seen.add(new)
         rows.append(f"  <url><loc>{new}</loc>" + (f"<lastmod>{lastmod}</lastmod>" if lastmod else "") + "</url>")
     return ('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
             + "\n".join(rows) + "\n</urlset>\n"), len(rows)
@@ -72,6 +89,8 @@ def mirror(source, out):
     if n:
         (out / "sitemap.xml").write_text(xml, encoding="utf-8")
         (out / "robots.txt").write_text(f"User-agent: *\nAllow: /\n\nSitemap: {NEW}/sitemap.xml\n", encoding="utf-8")
+    if (source / OWNERSHIP).is_file():
+        shutil.copyfile(source / OWNERSHIP, out / OWNERSHIP)
     (out / ".nojekyll").write_text("")
     front = (out / "index.html").read_text(encoding="utf-8")
     if OLD + "/" in front.replace(OLD + "-data", ""):
@@ -83,4 +102,5 @@ if __name__ == "__main__":
     if len(sys.argv) != 3:
         raise SystemExit(__doc__)
     files, changed, n = mirror(sys.argv[1], sys.argv[2])
-    print(f"{files} files, {changed} with the address rewritten, {n} pages in the sitemap")
+    print(f"{files} files, {changed} with the address rewritten, {n} pages in the sitemap"
+          + (f", and {OWNERSHIP}" if (Path(sys.argv[2]) / OWNERSHIP).is_file() else ""))
