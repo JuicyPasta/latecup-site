@@ -123,3 +123,31 @@ def test_the_ownership_file_is_copied_as_it_is(tmp_path):
     out2 = tmp_path / "out2"
     mirror.mirror(site(tmp_path, "bare", SOURCE_OLD, ownership=False), out2)
     assert not (out2 / mirror.OWNERSHIP).exists()
+
+
+def test_the_fingerprint_is_the_site_as_published(tmp_path):
+    """The hourly run publishes only when this changes: any page, any name, nothing else."""
+    a, b = tmp_path / "a", tmp_path / "b"
+    mirror.mirror(site(tmp_path, "src", SOURCE_OLD), a)
+    mirror.mirror(tmp_path / "src", b)
+    assert mirror.fingerprint(a) == mirror.fingerprint(b), "the same source gives the same site, wherever it is built"
+    assert len(mirror.fingerprint(a)) == 64
+    page = b / "nyc" / "chelsea" / "index.html"
+    was = page.read_text()
+    page.write_text(was + "<p>Latecup is on the App Store.</p>")
+    assert mirror.fingerprint(a) != mirror.fingerprint(b), "a page changed"
+    page.write_text(was)
+    assert mirror.fingerprint(a) == mirror.fingerprint(b)
+    page.rename(b / "nyc" / "chelsea" / "old.html")
+    assert mirror.fingerprint(a) != mirror.fingerprint(b), "a page moved"
+    page.parent.joinpath("old.html").rename(page)
+    (b / "nyc" / "new").mkdir()
+    (b / "nyc" / "new" / "index.html").write_text("")
+    assert mirror.fingerprint(a) != mirror.fingerprint(b), "a page added, even an empty one"
+
+
+def test_the_fingerprint_from_the_command_line(tmp_path, capsys):
+    out = tmp_path / "out"
+    mirror.mirror(site(tmp_path, "src", SOURCE_OLD), out)
+    mirror.main(["--fingerprint", str(out)])
+    assert capsys.readouterr().out == mirror.fingerprint(out) + "\n"

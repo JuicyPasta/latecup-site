@@ -1,6 +1,7 @@
 """Copy Latecup's pages from the pages repository into a site of their own.
 
 usage: python mirror.py <checkout of juicypasta.github.io> <out folder>
+       python mirror.py --fingerprint <out folder>
 
 The pages are written and built in JuicyPasta/juicypasta.github.io, under
 latecup/, and served at https://juicypasta.github.io/latecup/. This puts the
@@ -18,7 +19,12 @@ same files at the root of https://latecup.app/:
 
 Nothing is fetched and nothing is decided here: what the source has is what
 the site gets.
+
+--fingerprint prints one sha256 for the whole site (each file's path and
+bytes). The hourly workflow publishes a site only when it is not the one it
+published last.
 """
+import hashlib
 import re
 import shutil
 import sys
@@ -98,9 +104,26 @@ def mirror(source, out):
     return files, changed, n
 
 
-if __name__ == "__main__":
-    if len(sys.argv) != 3:
+def fingerprint(folder):
+    """One sha256 for the site in folder: every file's path inside it and its bytes, in path order."""
+    folder, h = Path(folder), hashlib.sha256()
+    for f in sorted((p for p in folder.rglob("*") if p.is_file()), key=lambda p: p.relative_to(folder).as_posix()):
+        data = f.read_bytes()
+        h.update(f"{f.relative_to(folder).as_posix()}\0{len(data)}\0".encode())
+        h.update(data)
+    return h.hexdigest()
+
+
+def main(argv):
+    if len(argv) == 2 and argv[0] == "--fingerprint":
+        print(fingerprint(argv[1]))
+        return
+    if len(argv) != 2 or argv[0].startswith("-"):
         raise SystemExit(__doc__)
-    files, changed, n = mirror(sys.argv[1], sys.argv[2])
+    files, changed, n = mirror(argv[0], argv[1])
     print(f"{files} files, {changed} with the address rewritten, {n} pages in the sitemap"
-          + (f", and {OWNERSHIP}" if (Path(sys.argv[2]) / OWNERSHIP).is_file() else ""))
+          + (f", and {OWNERSHIP}" if (Path(argv[1]) / OWNERSHIP).is_file() else ""))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
