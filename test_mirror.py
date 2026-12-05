@@ -1,4 +1,5 @@
 """mirror.py: the pages' address is rewritten, the feed's is not, and the sitemap is Latecup's alone."""
+import time
 from pathlib import Path
 
 import mirror
@@ -151,3 +152,36 @@ def test_the_fingerprint_from_the_command_line(tmp_path, capsys):
     mirror.mirror(site(tmp_path, "src", SOURCE_OLD), out)
     mirror.main(["--fingerprint", str(out)])
     assert capsys.readouterr().out == mirror.fingerprint(out) + "\n"
+
+
+def test_an_hourly_run_publishes_unless_the_site_is_the_one_published_last():
+    """The record is the line the last deploy wrote: '<fingerprint> <unix time>'."""
+    a, b, now = "a" * 64, "b" * 64, 1_765_000_000
+    assert mirror.should_publish(a, None, now)[0], "no record"
+    for broken in ["", "garbage", f"{a}", f"{a} yesterday", "\n"]:
+        assert mirror.should_publish(a, broken, now)[0], broken
+    assert mirror.should_publish(a, f"{a} {now - 3600}\n", now) == (False, "latecup.app has this site, published 1 h ago")
+    assert mirror.should_publish(b, f"{a} {now - 3600}\n", now)[0], "the site changed"
+    # A, then B (a bad page), then A again (the revert): the last site published is B, so A is published again
+    published = None
+    for site in [a, b, a]:
+        yes, _ = mirror.should_publish(site, published, now)
+        assert yes, site
+        published = f"{site} {now}"
+    assert not mirror.should_publish(a, published, now + 60)[0]
+    # whatever the record says, an hourly run publishes again after 12 hours
+    assert not mirror.should_publish(a, f"{a} {now - mirror.REPUBLISH_AFTER + 1}", now)[0]
+    assert mirror.should_publish(a, f"{a} {now - mirror.REPUBLISH_AFTER}", now)[0]
+
+
+def test_should_publish_from_the_command_line(tmp_path, capsys):
+    out, record = tmp_path / "out", tmp_path / "published.txt"
+    mirror.mirror(site(tmp_path, "src", SOURCE_OLD), out)
+    mirror.main(["--should-publish", str(out), str(record)])
+    assert capsys.readouterr().out == "publish=true\n", "no record file"
+    record.write_text(f"{mirror.fingerprint(out)} {int(time.time())}\n")
+    mirror.main(["--should-publish", str(out), str(record)])
+    assert capsys.readouterr().out == "publish=false\n"
+    (out / "index.html").write_text("changed")
+    mirror.main(["--should-publish", str(out), str(record)])
+    assert capsys.readouterr().out == "publish=true\n"

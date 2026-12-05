@@ -2,6 +2,7 @@
 
 usage: python mirror.py <checkout of juicypasta.github.io> <out folder>
        python mirror.py --fingerprint <out folder>
+       python mirror.py --should-publish <out folder> <record file>
 
 The pages are written and built in JuicyPasta/juicypasta.github.io, under
 latecup/, and served at https://juicypasta.github.io/latecup/. This puts the
@@ -21,13 +22,15 @@ Nothing is fetched and nothing is decided here: what the source has is what
 the site gets.
 
 --fingerprint prints one sha256 for the whole site (each file's path and
-bytes). The hourly workflow publishes a site only when it is not the one it
-published last.
+bytes). --should-publish prints publish=true or publish=false for an hourly
+run: false only when the record file (the line the last deploy wrote,
+"<fingerprint> <unix time>") names this very site and is under 12 hours old.
 """
 import hashlib
 import re
 import shutil
 import sys
+import time
 from pathlib import Path
 
 OLD = "https://juicypasta.github.io/latecup"
@@ -114,9 +117,34 @@ def fingerprint(folder):
     return h.hexdigest()
 
 
+REPUBLISH_AFTER = 12 * 3600  # an hourly run publishes at least this often, whatever the record says
+
+
+def should_publish(digest, record, now):
+    """(yes, why): should an hourly run publish the site whose fingerprint is digest?
+
+    record is what the last deploy wrote, "<fingerprint> <unix time>", or None. Only the
+    last site published counts: a site published before that (a revert) is published again."""
+    parts = (record or "").split()
+    if len(parts) != 2 or not parts[1].isdigit():
+        return True, "no readable record of the last site published"
+    last, when = parts[0], int(parts[1])
+    if last != digest:
+        return True, "the site is not the one published last"
+    if now - when >= REPUBLISH_AFTER:
+        return True, f"published {(now - when) // 3600} h ago: publishing it again"
+    return False, f"latecup.app has this site, published {(now - when) // 3600} h ago"
+
+
 def main(argv):
     if len(argv) == 2 and argv[0] == "--fingerprint":
         print(fingerprint(argv[1]))
+        return
+    if len(argv) == 3 and argv[0] == "--should-publish":
+        record = Path(argv[2])
+        yes, why = should_publish(fingerprint(argv[1]), record.read_text() if record.is_file() else None, int(time.time()))
+        print(f"publish={'true' if yes else 'false'}")
+        print(why, file=sys.stderr)
         return
     if len(argv) != 2 or argv[0].startswith("-"):
         raise SystemExit(__doc__)

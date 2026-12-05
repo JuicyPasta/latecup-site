@@ -7,9 +7,12 @@ name: mirror
 # Every hour at :25, on a push here, or by hand. The pages there are rebuilt at
 # 10:05 and 16:05 UTC, and the hour Latecup goes on sale its pages switch to the
 # App Store at :15 (latecup-live.yml there), so latecup.app follows within the
-# hour. An hourly run whose site is the one last published (mirror.py
-# --fingerprint) publishes nothing. If the source is not there or the tests
-# fail, nothing is published and the site stays as it was.
+# hour. An hourly run publishes nothing when its site is the one published
+# last (mirror.py --should-publish compares fingerprints with the record the last
+# deploy left in the Actions cache) and that was under 12 hours ago. A site
+# published before the last one, such as a revert, is published again. If the
+# source is not there or the tests fail, nothing is published and the site stays
+# as it was.
 #
 # A deploy that fails is tried again a minute later in the same run. If that
 # fails too, the run starts one more run (at most two in a row: attempt 1 and
@@ -43,7 +46,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
-      publish: ${{ steps.published.outputs.cache-hit != 'true' }}
+      publish: ${{ steps.publish.outputs.publish }}
       digest: ${{ steps.site.outputs.digest }}
     steps:
       - name: Give the failed deploy a moment
@@ -66,19 +69,29 @@ jobs:
       - name: Fingerprint the site
         id: site
         run: echo "digest=$(python mirror.py --fingerprint site)" >> "$GITHUB_OUTPUT"
-      - name: Published already?
-        # only the hourly runs skip: a push, a run by hand or a follow-up always publishes
-        id: published
+      - name: The record of the last deploy
+        # each deploy saves its own key; the newest key under the prefix is the last site published
         if: github.event_name == 'schedule'
         uses: actions/cache/restore@v4
         with:
           path: published.txt
-          key: latecup-site-published-${{ steps.site.outputs.digest }}
-          lookup-only: true
+          key: latecup-site-published-${{ github.run_id }}
+          restore-keys: latecup-site-published-
+      - name: Publish?
+        # only the hourly runs can skip: a push, a run by hand or a follow-up always publishes
+        id: publish
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = schedule ]; then
+            python mirror.py --should-publish site published.txt >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/configure-pages@v5
-        if: steps.published.outputs.cache-hit != 'true'
+        if: steps.publish.outputs.publish == 'true'
       - uses: actions/upload-pages-artifact@v4
-        if: steps.published.outputs.cache-hit != 'true'
+        if: steps.publish.outputs.publish == 'true'
         with:
           path: site
       - name: Keep the schedule alive
@@ -93,7 +106,8 @@ jobs:
     needs: mirror
     if: needs.mirror.outputs.publish == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # room for two deploy tries of at most 4 minutes each, the minute between them and the follow-up
+    timeout-minutes: 15
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url || steps.deploy2.outputs.page_url }}
@@ -105,21 +119,28 @@ jobs:
       - id: deploy
         continue-on-error: true
         uses: actions/deploy-pages@v4
+        with:
+          timeout: 240000
       - name: Wait a minute before the second try
         if: steps.deploy.outcome == 'failure'
         run: sleep 60
       - id: deploy2
         if: steps.deploy.outcome == 'failure'
         uses: actions/deploy-pages@v4
+        with:
+          timeout: 240000
       - name: Remember what was published
+        # the record mirror.py --should-publish reads: "<fingerprint> <unix time>"
         if: steps.deploy.outcome == 'success' || steps.deploy2.outcome == 'success'
-        run: echo "${{ needs.mirror.outputs.digest }}" > published.txt
+        env:
+          DIGEST: ${{ needs.mirror.outputs.digest }}
+        run: echo "$DIGEST $(date +%s)" > published.txt
       - uses: actions/cache/save@v4
         if: steps.deploy.outcome == 'success' || steps.deploy2.outcome == 'success'
         continue-on-error: true
         with:
           path: published.txt
-          key: latecup-site-published-${{ needs.mirror.outputs.digest }}
+          key: latecup-site-published-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Both tries failed, so start one more run
         if: failure() && steps.deploy2.outcome == 'failure' && !(inputs.attempt >= 2)
         env:
