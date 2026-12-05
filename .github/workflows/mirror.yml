@@ -4,13 +4,27 @@ name: mirror
 # (latecup/). This copies them to the root of https://latecup.app/ with the
 # address in their canonical links changed, and nothing else.
 #
-# Twice a day, twenty minutes after the pages are rebuilt there (10:05 and
-# 16:05 UTC), on a push here, or by hand. If the source is not there or the
-# tests fail, nothing is published and the site stays as it was.
+# Every hour at :25, on a push here, or by hand. The pages there are rebuilt at
+# 10:05 and 16:05 UTC, and the hour Latecup goes on sale its pages switch to the
+# App Store at :15 (latecup-live.yml there), so latecup.app follows within the
+# hour. An hourly run whose site is the one last published (mirror.py
+# --fingerprint) publishes nothing. If the source is not there or the tests
+# fail, nothing is published and the site stays as it was.
+#
+# A deploy that fails is tried again a minute later in the same run. If that
+# fails too, the run starts one more run (at most two in a row: attempt 1 and
+# 2), and the next hourly run publishes in any case, since nothing was recorded
+# as published. Never re-run a failed deploy job: a second upload in the same
+# run makes deploy-pages find two artifacts and fail again.
 on:
   schedule:
-    - cron: "25 10,16 * * *"
+    - cron: "25 * * * *"
   workflow_dispatch:
+    inputs:
+      attempt:
+        description: "Set by a run whose deploy failed twice; 0 by hand"
+        type: number
+        default: 0
   push:
     branches: [main]
 
@@ -28,10 +42,13 @@ jobs:
   mirror:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+    outputs:
+      publish: ${{ steps.published.outputs.cache-hit != 'true' }}
+      digest: ${{ steps.site.outputs.digest }}
     steps:
+      - name: Give the failed deploy a moment
+        if: inputs.attempt > 0
+        run: sleep 120
       - uses: actions/checkout@v5
       - uses: actions/checkout@v5
         with:
@@ -46,12 +63,24 @@ jobs:
           python -m pytest -q test_mirror.py
       - name: Copy the pages
         run: python mirror.py source site
+      - name: Fingerprint the site
+        id: site
+        run: echo "digest=$(python mirror.py --fingerprint site)" >> "$GITHUB_OUTPUT"
+      - name: Published already?
+        # only the hourly runs skip: a push, a run by hand or a follow-up always publishes
+        id: published
+        if: github.event_name == 'schedule'
+        uses: actions/cache/restore@v4
+        with:
+          path: published.txt
+          key: latecup-site-published-${{ steps.site.outputs.digest }}
+          lookup-only: true
       - uses: actions/configure-pages@v5
+        if: steps.published.outputs.cache-hit != 'true'
       - uses: actions/upload-pages-artifact@v4
+        if: steps.published.outputs.cache-hit != 'true'
         with:
           path: site
-      - id: deploy
-        uses: actions/deploy-pages@v4
       - name: Keep the schedule alive
         # GitHub turns a schedule off after 60 days without a commit; enabling the workflow again resets that
         if: github.event_name == 'schedule'
@@ -59,3 +88,41 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/mirror.yml/enable"
+
+  deploy:
+    needs: mirror
+    if: needs.mirror.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy2.outputs.page_url }}
+    steps:
+      - name: Let the artifact show up
+        # deploy-pages looks the artifact up by name, and the list can lag the upload: on 2026-12-03 and
+        # 12-04 it was empty half a second after the upload finished (actions/deploy-pages#451)
+        run: sleep 10
+      - id: deploy
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+      - name: Wait a minute before the second try
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 60
+      - id: deploy2
+        if: steps.deploy.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+      - name: Remember what was published
+        if: steps.deploy.outcome == 'success' || steps.deploy2.outcome == 'success'
+        run: echo "${{ needs.mirror.outputs.digest }}" > published.txt
+      - uses: actions/cache/save@v4
+        if: steps.deploy.outcome == 'success' || steps.deploy2.outcome == 'success'
+        continue-on-error: true
+        with:
+          path: published.txt
+          key: latecup-site-published-${{ needs.mirror.outputs.digest }}
+      - name: Both tries failed, so start one more run
+        if: failure() && steps.deploy2.outcome == 'failure' && !(inputs.attempt >= 2)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ATTEMPT: ${{ inputs.attempt || 0 }}
+        run: gh workflow run mirror.yml --repo "${{ github.repository }}" --ref "${GITHUB_REF_NAME}" -f attempt="$((ATTEMPT + 1))"
